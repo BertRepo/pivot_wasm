@@ -1,15 +1,15 @@
 {
   "import": [
     "moonbitlang/core/json",
-    {
-      "path": "moonbitlang/core/hashmap",
-      "alias": "hashmap"
-    }
+    { "path": "moonbitlang/core/hashmap", "alias": "hashmap" }
   ],
   "link": {
     "wasm-gc": {
       "exports": [
-        "group_and_sum"
+        "init_buffer",
+        "set_f64",
+        "get_f64",
+        "group_and_sum_memory"
       ],
       "use-js-builtin-string": true
     }

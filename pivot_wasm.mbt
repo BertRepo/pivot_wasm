@@ -1,116 +1,76 @@
-/// 计算分组汇总
-/// data_json: 原始数据数组 JSON
-/// dims_json:  分组维度字段名数组 JSON
-/// sums_json:  汇总字段名数组 JSON
-pub fn group_and_sum(data_json : String, dims_json : String, sums_json : String) -> String {
-  // 安全解析 JSON
-  let data : Array[Json] = try {
-    match @json.parse(data_json) {
-      Json::Array(arr) => arr
-      _ => []
-    }
-  } catch {
-    _ => []
-  }
+/// 计算分组汇总 - 极速版
 
-  let dims : Array[String] = try {
-    match @json.parse(dims_json) {
-      Json::Array(arr) => arr.map(fn(j) {
-        match j {
-          Json::String(s) => s
-          _ => ""
-        }
-      })
-      _ => []
-    }
-  } catch {
-    _ => []
-  }
+priv struct GroupData {
+  dims : FixedArray[Int]
+  sums : FixedArray[Double]
+}
 
-  let sums : Array[String] = try {
-    match @json.parse(sums_json) {
-      Json::Array(arr) => arr.map(fn(j) {
-        match j {
-          Json::String(s) => s
-          _ => ""
-        }
-      })
-      _ => []
-    }
-  } catch {
-    _ => []
-  }
+let buffer : Ref[FixedArray[Double]] = Ref(FixedArray::make(1, 0.0))
 
-  // 用可变 HashMap 分组（值用 Array[Json]）
-  let groups : @hashmap.HashMap[String, Array[Json]] = @hashmap.new(capacity=64)
+pub fn init_buffer(size : Int) -> Unit {
+  buffer.val = FixedArray::make(size, 0.0)
+}
 
-  data.each(fn(item) {
-    let obj : Map[String, Json] = match item {
-      Json::Object(m) => m
-      _ => Map([], capacity=16)
-    }
+pub fn set_f64(index : Int, value : Double) -> Unit {
+  buffer.val[index] = value
+}
 
+pub fn get_f64(index : Int) -> Double {
+  buffer.val[index]
+}
+
+pub fn group_and_sum_memory() -> Int {
+  let buf = buffer.val
+  let num_rows = buf[0].to_int()
+  let num_dims = buf[1].to_int()
+  let num_sums = buf[2].to_int()
+  let row_size = num_dims + num_sums
+
+  let groups : @hashmap.HashMap[String, GroupData] = @hashmap.HashMap([], capacity=64)
+
+  for i in 0..<num_rows {
+    let offset = 3 + i * row_size
+    
     let key_parts : Array[String] = []
-    dims.each(fn(dim) {
-      let val = obj.get(dim).unwrap_or(Json::null())
-      let part = match val {
-        Json::String(s) => s
-        _ => val.to_string()
-      }
-      key_parts.push(part)
-    })
-    let key = key_parts.join("|")
+    let dims_arr = FixedArray::make(num_dims, 0)
+    for d in 0..<num_dims {
+      let dim_id = buf[offset + d].to_int()
+      dims_arr[d] = dim_id
+      key_parts.push(dim_id.to_string())
+    }
+    let key = key_parts.join("_")
 
-    // 取出或创建对应的 Array，然后 push 当前 item
-    let group_arr = match groups.get(key) {
-      Some(arr) => arr
+    let group_data = match groups.get(key) {
+      Some(data) => data
       None => {
-        let arr = [] // 内置空 Array[Json]
-        groups.set(key, arr)
-        arr
+        let data = GroupData::{ dims: dims_arr, sums: FixedArray::make(num_sums, 0.0) }
+        groups.set(key, data)
+        data
       }
     }
-    group_arr.push(item) // 原地追加，不用 + [item]
-  })
 
-  // 过滤 + 汇总
-  let results : Array[Json] = []
-
-  groups.each(fn(key, group_arr) {
-    if group_arr.length() <= 1 { return }
-
-    let first_obj : Map[String, Json] = match group_arr[0] {
-      Json::Object(m) => m
-      _ => Map([], capacity=16)
+    for s in 0..<num_sums {
+      let val = buf[offset + num_dims + s]
+      group_data.sums[s] = group_data.sums[s] + val
     }
+  }
 
-    let result_map : Map[String, Json] = Map([], capacity=16)
+  let result_row_count = groups.length()
+  buf[0] = result_row_count.to_double()
+  buf[1] = num_dims.to_double()
+  buf[2] = num_sums.to_double()
 
-    // 复制维度字段
-    dims.each(fn(dim) {
-      result_map.set(dim, first_obj.get(dim).unwrap_or(Json::null()))
-    })
-
-    // 计算汇总字段
-    sums.each(fn(field) {
-      let mut sum : Double = 0.0
-      group_arr.each(fn(g_item) {
-        let obj : Map[String, Json] = match g_item {
-          Json::Object(m) => m
-          _ => Map([], capacity=16)
-        }
-        let val = obj.get(field).unwrap_or(Json::null())
-        match val {
-          Json::Number(d, ..) => sum = sum + d
-          _ => ()
-        }
-      })
-      result_map.set(field, Json::number(sum))
-    })
-
-    results.push(Json::object(result_map))
+  let out_idx = Ref(3)
+  groups.each(fn(_, group_data) {
+    for d in 0..<num_dims {
+      buf[out_idx.val] = group_data.dims[d].to_double()
+      out_idx.val = out_idx.val + 1
+    }
+    for s in 0..<num_sums {
+      buf[out_idx.val] = group_data.sums[s]
+      out_idx.val = out_idx.val + 1
+    }
   })
 
-  // 返回 JSON 字符串
-  Json::array(results).stringify()
+  out_idx.val
 }
